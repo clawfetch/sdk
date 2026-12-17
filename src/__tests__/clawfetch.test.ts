@@ -43,6 +43,13 @@ async function requestBody([input, init]: any[]) {
   return JSON.parse(init?.body ?? await (input as Request).text());
 }
 
+/** JSON body of the first request the mocked fetch received (Request object or (url, init) pair). */
+async function sentBody(fetchMock: ReturnType<typeof vi.fn>): Promise<any> {
+  const [input, init] = fetchMock.mock.calls[0] as [any, RequestInit | undefined];
+  if (typeof Request !== 'undefined' && input instanceof Request) return input.clone().json();
+  return JSON.parse(String(init?.body));
+}
+
 function createMockedClient(
   fetchMock: typeof globalThis.fetch,
   opts?: Partial<import('../index.js').ClawFetchOptions>,
@@ -193,44 +200,49 @@ describe('ClawFetch', () => {
     });
   });
 
+  // Wire shapes below are the ones api.clawfetch.ai actually returns (see
+  // clawfetch-api server.mjs handlers), not an idealised API. Earlier
+  // typings named the /fetch body `content` and research sources a list;
+  // @clawfetch/mcp 0.4.2 read those and rendered empty pages for paying
+  // buyers. These tests pin the real shape plus the SDK aliases.
   describe('fetch()', () => {
-    it('should return content for a URL', async () => {
-      const fetchResult = {
+    it('exposes the wire field `text` and the alias `content`', async () => {
+      const wire = {
         url: 'https://example.com',
         title: 'Example',
-        content: '# Example\n\nThis is example content.',
-        contentType: 'text/markdown',
+        status: 200,
+        contentType: 'text/html; charset=UTF-8',
+        text: '# Example\n\nThis is example content.',
+        length: 33,
       };
 
       const fetchMock = vi.fn()
-        .mockResolvedValueOnce(mockResponse(200, fetchResult));
+        .mockResolvedValueOnce(mockResponse(200, wire));
 
       const { client, restore } = createMockedClient(fetchMock);
 
       try {
         const result = await client.fetch('https://example.com');
-        expect(result).toEqual(fetchResult);
-        expect(result.url).toBe('https://example.com');
-        expect(result.content).toContain('Example');
+        expect(result).toEqual({ ...wire, content: wire.text });
+        expect(result.text).toContain('Example');
+        expect(result.content).toBe(result.text);
       } finally {
         restore();
       }
     });
 
-    it('should pass maxChars option', async () => {
-      const fetchResult = {
-        url: 'https://example.com',
-        content: 'Short',
-      };
-
+    it('keeps an empty body empty (never invents content)', async () => {
       const fetchMock = vi.fn()
-        .mockResolvedValueOnce(mockResponse(200, fetchResult));
+        .mockResolvedValueOnce(mockResponse(200, { url: 'https://example.com', title: '', status: 200, contentType: 'text/html', text: '', length: 0 }));
 
       const { client, restore } = createMockedClient(fetchMock);
 
       try {
         const result = await client.fetch('https://example.com', { maxChars: 100 });
-        expect(result).toEqual(fetchResult);
+        expect(result.text).toBe('');
+        expect(result.content).toBe('');
+        const body = await sentBody(fetchMock);
+        expect(body).toEqual({ url: 'https://example.com', maxChars: 100 });
       } finally {
         restore();
       }
@@ -238,37 +250,37 @@ describe('ClawFetch', () => {
   });
 
   describe('render()', () => {
-    it('should render a JS-heavy page', async () => {
-      const renderResult = {
+    it('exposes the wire field `text` and the alias `content`', async () => {
+      const wire = {
         url: 'https://app.example.com',
         title: 'App',
-        content: '# Rendered App Content',
+        description: 'Meta description',
+        text: '# Rendered App Content',
       };
 
       const fetchMock = vi.fn()
-        .mockResolvedValueOnce(mockResponse(200, renderResult));
+        .mockResolvedValueOnce(mockResponse(200, wire));
 
       const { client, restore } = createMockedClient(fetchMock);
 
       try {
         const result = await client.render('https://app.example.com');
-        expect(result).toEqual(renderResult);
+        expect(result).toEqual({ ...wire, content: wire.text });
       } finally {
         restore();
       }
     });
 
     it('should pass waitFor option', async () => {
-      const renderResult = { url: 'https://app.example.com', content: 'loaded' };
-
       const fetchMock = vi.fn()
-        .mockResolvedValueOnce(mockResponse(200, renderResult));
+        .mockResolvedValueOnce(mockResponse(200, { url: 'https://app.example.com', text: 'loaded' }));
 
       const { client, restore } = createMockedClient(fetchMock);
 
       try {
         const result = await client.render('https://app.example.com', { waitFor: '#content' });
         expect(result.content).toBe('loaded');
+        expect(await sentBody(fetchMock)).toEqual({ url: 'https://app.example.com', waitFor: '#content' });
       } finally {
         restore();
       }
@@ -276,28 +288,45 @@ describe('ClawFetch', () => {
   });
 
   describe('extract()', () => {
-    it('should extract structured data from a supported URL', async () => {
-      const extractResult = {
-        url: 'https://coingecko.com/en/coins/bitcoin',
-        extractor: 'coingecko',
-        data: {
-          name: 'Bitcoin',
-          symbol: 'BTC',
-          price: 98432.12,
-          market_cap: 1900000000000,
-        },
+    it('keeps the flat wire shape and adds `extractor` + `data`', async () => {
+      const wire = {
+        type: 'github',
+        url: 'https://github.com/expressjs/express',
+        name: 'express',
+        stars: '67.2k',
+        forks: '19.5k',
+        language: 'JavaScript',
       };
 
       const fetchMock = vi.fn()
-        .mockResolvedValueOnce(mockResponse(200, extractResult));
+        .mockResolvedValueOnce(mockResponse(200, wire));
 
       const { client, restore } = createMockedClient(fetchMock);
 
       try {
-        const result = await client.extract('https://coingecko.com/en/coins/bitcoin');
-        expect(result.extractor).toBe('coingecko');
-        expect(result.data.name).toBe('Bitcoin');
-        expect(result.data.price).toBeGreaterThan(0);
+        const result = await client.extract('https://github.com/expressjs/express');
+        expect(result.type).toBe('github');
+        expect(result.extractor).toBe('github');
+        expect(result.url).toBe(wire.url);
+        expect(result.stars).toBe('67.2k');
+        expect(result.data).toEqual({ name: 'express', stars: '67.2k', forks: '19.5k', language: 'JavaScript' });
+        expect(await sentBody(fetchMock)).toEqual({ url: 'https://github.com/expressjs/express' });
+      } finally {
+        restore();
+      }
+    });
+
+    it('sends `type` on the wire and surfaces `cached`', async () => {
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(mockResponse(200, { type: 'npm', name: 'express', cached: true }));
+
+      const { client, restore } = createMockedClient(fetchMock);
+
+      try {
+        const result = await client.extract('https://www.npmjs.com/package/express', { type: 'npm' });
+        expect(result.cached).toBe(true);
+        expect(result.data).toEqual({ name: 'express' });
+        expect(await sentBody(fetchMock)).toEqual({ url: 'https://www.npmjs.com/package/express', type: 'npm' });
       } finally {
         restore();
       }
@@ -305,47 +334,51 @@ describe('ClawFetch', () => {
   });
 
   describe('research()', () => {
-    it('should return multi-source research results', async () => {
-      const researchResult = {
-        topic: 'x402 payment protocol',
-        summary: 'x402 is a protocol for HTTP-native micropayments...',
-        sources: [
-          { url: 'https://x402.org', title: 'x402', snippet: 'HTTP 402 payment protocol' },
-          { url: 'https://github.com/coinbase/x402', title: 'GitHub', snippet: 'Reference implementation' },
+    it('returns `results` as the list, `sources` as the count, `topic` as alias of `query`', async () => {
+      const wire = {
+        query: 'x402 payment protocol',
+        sources: 2,
+        searchVia: 'duckduckgo',
+        results: [
+          { title: 'x402', url: 'https://x402.org', text: 'HTTP 402 payment protocol' },
+          { title: 'GitHub', url: 'https://github.com/coinbase/x402', text: 'Reference implementation' },
         ],
       };
 
       const fetchMock = vi.fn()
-        .mockResolvedValueOnce(mockResponse(200, researchResult));
+        .mockResolvedValueOnce(mockResponse(200, wire));
 
       const { client, restore } = createMockedClient(fetchMock);
 
       try {
         const result = await client.research('x402 payment protocol');
-        expect(result.topic).toBe('x402 payment protocol');
-        expect(result.summary).toBeTruthy();
-        expect(result.sources.length).toBeGreaterThan(0);
+        expect(result).toEqual({ ...wire, topic: wire.query });
+        expect(result.results).toHaveLength(2);
+        expect(result.sources).toBe(2);
+        // the wire field is `query`, never `topic`
+        expect(await sentBody(fetchMock)).toEqual({ query: 'x402 payment protocol' });
       } finally {
         restore();
       }
     });
 
-    it('should pass sources option', async () => {
-      const researchResult = { topic: 'test', summary: 'test', sources: [] };
-
+    it('passes maxResults and tolerates a missing results list', async () => {
       const fetchMock = vi.fn()
-        .mockResolvedValueOnce(mockResponse(200, researchResult));
+        .mockResolvedValueOnce(mockResponse(200, { query: 'test', sources: 0 }));
 
       const { client, restore } = createMockedClient(fetchMock);
 
       try {
-        const result = await client.research('test', { sources: 5 });
-        expect(result).toBeDefined();
+        const result = await client.research('test', { maxResults: 5 });
+        expect(result.results).toEqual([]);
+        expect(result.topic).toBe('test');
+        expect(await sentBody(fetchMock)).toEqual({ query: 'test', maxResults: 5 });
       } finally {
         restore();
       }
     });
   });
+
 
   describe('domainsCheck()', () => {
     it('normalizes the live server response shape', async () => {
@@ -599,7 +632,7 @@ describe('ClawFetch', () => {
 
   describe('retry behavior', () => {
     it('should retry on 503 and succeed', async () => {
-      const fetchResult = { url: 'https://example.com', content: 'Success' };
+      const fetchResult = { url: 'https://example.com', text: 'Success', content: 'Success' };
 
       const fetchMock = vi.fn()
         .mockResolvedValueOnce(mockResponse(503, { error: 'Service Unavailable' }))
@@ -619,7 +652,7 @@ describe('ClawFetch', () => {
     });
 
     it('should retry on 502 gateway error', async () => {
-      const fetchResult = { url: 'https://example.com', content: 'OK' };
+      const fetchResult = { url: 'https://example.com', text: 'OK', content: 'OK' };
 
       const fetchMock = vi.fn()
         .mockResolvedValueOnce(mockResponse(502, { error: 'Bad Gateway' }))
@@ -639,7 +672,7 @@ describe('ClawFetch', () => {
     });
 
     it('should retry on network errors', async () => {
-      const fetchResult = { url: 'https://example.com', content: 'OK' };
+      const fetchResult = { url: 'https://example.com', text: 'OK', content: 'OK' };
 
       const fetchMock = vi.fn()
         .mockRejectedValueOnce(new TypeError('fetch failed'))
@@ -673,7 +706,7 @@ describe('ClawFetch', () => {
     });
 
     it('should retry on 429 and succeed', async () => {
-      const fetchResult = { url: 'https://example.com', content: 'OK' };
+      const fetchResult = { url: 'https://example.com', text: 'OK', content: 'OK' };
 
       const fetchMock = vi.fn()
         .mockResolvedValueOnce(mockResponse(429, { error: 'Rate limited' }, { 'retry-after': '1' }))

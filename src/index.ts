@@ -92,32 +92,79 @@ export interface ClawFetchOptions {
   debug?: boolean;
 }
 
+/**
+ * Response of POST /fetch. The API returns the page body in `text`; `content`
+ * is filled by the SDK as an alias so code written against earlier typings
+ * (which named the field `content`) keeps working.
+ */
 export interface FetchResult {
   url: string;
   title?: string;
-  content: string;
+  /** Upstream HTTP status */
+  status?: number;
   contentType?: string;
+  /** Page content as clean markdown/text */
+  text: string;
+  /** Alias of `text` */
+  content: string;
+  /** Length of `text` in characters */
+  length?: number;
   cached?: boolean;
 }
 
+/** Response of POST /render. `text` is the wire field, `content` its alias. */
 export interface RenderResult {
   url: string;
   title?: string;
+  /** Meta description */
+  description?: string;
+  /** Cleaned markdown of the rendered page */
+  text: string;
+  /** Alias of `text` */
   content: string;
   cached?: boolean;
 }
 
+/**
+ * Response of POST /extract. The API answers a flat object: `type` (the
+ * extractor that handled the URL) next to the extracted fields. The SDK adds
+ * `extractor` (alias of `type`) and `data` (the extracted fields on their own)
+ * so both the flat and the grouped shape are available.
+ */
 export interface ExtractResult {
-  url: string;
+  url?: string;
+  /** Name of the extractor that handled the URL (wire field) */
+  type: string;
+  /** Alias of `type` */
   extractor: string;
+  /** The extracted fields without `type`, `url` and `cached` */
   data: Record<string, any>;
   cached?: boolean;
+  /** Extracted fields are also present at the top level, as on the wire */
+  [field: string]: any;
 }
 
+export interface ResearchSource {
+  title: string;
+  url: string;
+  /** Content snippet from the source */
+  text: string;
+}
+
+/**
+ * Response of POST /research. `sources` is the NUMBER of sources visited and
+ * `results` the ranked list; `topic` is an SDK alias of the wire field `query`.
+ */
 export interface ResearchResult {
+  query: string;
+  /** Alias of `query` */
   topic: string;
-  summary: string;
-  sources: Array<{ url: string; title?: string; snippet?: string }>;
+  /** Number of sources visited */
+  sources: number;
+  /** Ranked research results */
+  results: ResearchSource[];
+  /** Search backend that produced the candidate URLs */
+  searchVia?: string;
   cached?: boolean;
 }
 
@@ -244,19 +291,31 @@ export class ClawFetch {
 
   /** Fetch a URL and return clean markdown/text ($0.001) */
   async fetch(url: string, opts?: { maxChars?: number }): Promise<FetchResult> {
-    return this.post<FetchResult>('/fetch', { url, ...opts });
+    // The API names the body `text`; expose it under `content` too (earlier
+    // typings used that name and @clawfetch/mcp < 0.4.3 read it, getting
+    // `undefined`). Never invent a body: an upstream `{text: ''}` stays ''.
+    const raw = await this.post<Omit<FetchResult, 'content'> & { content?: string }>('/fetch', { url, ...opts });
+    const text = raw.text ?? raw.content ?? '';
+    return { ...raw, text, content: text };
   }
 
   /** Render a JS-heavy page with a stealth browser ($0.005) */
   async render(url: string, opts?: { maxChars?: number; waitFor?: string }): Promise<RenderResult> {
-    return this.post<RenderResult>('/render', { url, ...opts });
+    const raw = await this.post<Omit<RenderResult, 'content'> & { content?: string }>('/render', { url, ...opts });
+    const text = raw.text ?? raw.content ?? '';
+    return { ...raw, text, content: text };
   }
 
   /** Extract structured data from a supported URL ($0.008) */
   async extract(url: string, opts?: { type?: string }): Promise<ExtractResult> {
     // NOTE: the server parameter is `type`, NOT `extractor`. It is optional —
     // the extractor is auto-detected from the URL when omitted.
-    return this.post<ExtractResult>('/extract', { url, ...opts });
+    // The wire shape is flat: `{ type, url?, ...fields }`. Keep it, and add
+    // `extractor` (alias) + `data` (fields only) for callers using those.
+    const raw = await this.post<Record<string, any>>('/extract', { url, ...opts });
+    const { type, url: resultUrl, cached, extractor: _ignored, data: _ignoredData, ...fields } = raw;
+    const name = String(type ?? raw.extractor ?? opts?.type ?? 'auto');
+    return { ...raw, type: name, extractor: name, data: fields, ...(resultUrl !== undefined ? { url: resultUrl } : {}), ...(cached !== undefined ? { cached } : {}) };
   }
 
   /** Multi-source research on a topic ($0.02) */
@@ -264,7 +323,10 @@ export class ClawFetch {
     // NOTE: the server requires `query` (not `topic`) and `maxResults` (not
     // `sources`). The public method keeps the friendlier `topic` name and maps
     // it here. Sending `topic` on the wire returns HTTP 400 AFTER payment.
-    return this.post<ResearchResult>('/research', { query: topic, ...opts });
+    // On the way back, `sources` is a count and `results` the list; `topic`
+    // mirrors the wire field `query`.
+    const raw = await this.post<Omit<ResearchResult, 'topic'>>('/research', { query: topic, ...opts });
+    return { ...raw, topic: raw.query ?? topic, results: Array.isArray(raw.results) ? raw.results : [] };
   }
 
   /** Check domain availability ($0.008) */

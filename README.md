@@ -21,6 +21,7 @@ const cf = new ClawFetch({
 
 // Fetch any URL as clean markdown ($0.001)
 const page = await cf.fetch('https://example.com');
+console.log(page.title, page.text); // `page.content` is an alias of `page.text`
 
 // Extract structured data ($0.008)
 const btc = await cf.extract('https://coingecko.com/en/coins/bitcoin');
@@ -31,16 +32,19 @@ const rendered = await cf.render('https://app.uniswap.org');
 
 // Multi-source research ($0.02)
 const report = await cf.research('latest AI agent frameworks');
+console.log(report.sources, report.results); // sources visited (number), ranked [{ title, url, text }]
 
 // Company enrichment from a domain ($0.02)
 const acme = await cf.company('vercel.com');
 console.log(acme.name, acme.socials.linkedin, acme.techStack);
 
-// Domain availability ($0.008)
+// Domain availability ($0.003)
 const domains = await cf.domainsCheck(['coolstartup.com', 'coolstartup.ai']);
+console.log(domains.domains); // [{ domain, available }]
 
-// Domain suggestions ($0.008)
+// Domain suggestions ($0.003)
 const ideas = await cf.domainsSuggest('ai coding assistant');
+console.log(ideas.suggestions); // [{ domain, available }]
 
 // List extractors ($0.001)
 const extractors = await cf.extractors();
