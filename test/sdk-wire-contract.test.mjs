@@ -117,6 +117,36 @@ async function main() {
       : fail(`parse(bytes) sent [${Object.keys(byBytes ?? {}).join(', ')}] base64=${byBytes?.base64}`);
   }
 
+  console.log('\nResponse-shape checks (real calls, need a FREE_MODE server in CLAWFETCH_FREE_BASE):');
+  // Request-direction checks above cannot see the other half of the contract:
+  // @clawfetch/sdk 0.3.1 typed the /fetch body as `content` while the server
+  // sends `text`, and research() as `{summary, sources[]}` while the server
+  // sends `{sources: number, results[]}`. @clawfetch/mcp read those fields and
+  // delivered empty pages to paying buyers for months. Against a FREE_MODE
+  // clawfetch-api (`FREE_MODE=true PORT=18499 node server.mjs`) the SDK is
+  // exercised for real and every field the MCP tools read must be present.
+  const FREE_BASE = process.env.CLAWFETCH_FREE_BASE;
+  if (!FREE_BASE) {
+    console.log('   ⏭️  skipped (set CLAWFETCH_FREE_BASE=http://127.0.0.1:18499 to run them)');
+  } else {
+    const free = new ClawFetch({ privateKey: '0x' + '11'.repeat(32), baseUrl: FREE_BASE, retry: false, timeoutMs: 90_000 });
+    const nonEmpty = (v) => typeof v === 'string' && v.trim().length > 0;
+    const shapeChecks = [
+      { label: 'fetch()', run: async () => { const r = await free.fetch('https://example.com'); return nonEmpty(r.text) && r.content === r.text ? null : `text=${JSON.stringify(r.text)?.slice(0, 40)} content===text ${r.content === r.text}`; } },
+      { label: 'render()', run: async () => { const r = await free.render('https://example.com'); return nonEmpty(r.text) && r.content === r.text ? null : `text=${JSON.stringify(r.text)?.slice(0, 40)}`; } },
+      { label: 'extract()', run: async () => { const r = await free.extract('https://github.com/expressjs/express'); return r.type === 'github' && r.extractor === 'github' && Object.keys(r.data).length > 0 && !('type' in r.data) ? null : `type=${r.type} extractor=${r.extractor} data keys=${Object.keys(r.data)}`; } },
+      { label: 'research()', run: async () => { const r = await free.research('x402 payment protocol', { maxResults: 3 }); return Array.isArray(r.results) && typeof r.sources === 'number' && r.topic === r.query ? null : `results=${typeof r.results} sources=${typeof r.sources} topic=${r.topic}`; } },
+      { label: 'domainsCheck()', run: async () => { const r = await free.domainsCheck(['example.com']); return Array.isArray(r.domains) && r.domains[0]?.domain === 'example.com' ? null : JSON.stringify(r).slice(0, 80); } },
+      { label: 'domainsSuggest()', run: async () => { const r = await free.domainsSuggest(['claw', 'fetch'], { tlds: ['com'], maxCheck: 3 }); return Array.isArray(r.suggestions) && r.suggestions.length > 0 && 'domain' in r.suggestions[0] ? null : JSON.stringify(r).slice(0, 80); } },
+    ];
+    for (const { label, run } of shapeChecks) {
+      try {
+        const problem = await run();
+        problem ? fail(`${label} response shape: ${problem}`) : pass(`${label} returns the fields the MCP tools read`);
+      } catch (e) { fail(`${label} threw: ${e.message}`); }
+    }
+  }
+
   console.log(failures === 0 ? '\n✅ SDK wire contracts hold.\n' : `\n❌ ${failures} wire-contract violation(s).\n`);
   process.exit(failures === 0 ? 0 : 1);
 }

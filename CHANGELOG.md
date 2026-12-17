@@ -5,6 +5,12 @@ All notable changes to `@clawfetch/sdk` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-17
+
+### Fixed
+- Response types now match what `api.clawfetch.ai` actually returns. `FetchResult`/`RenderResult` carry the page body in `text` (the wire field); `content` is kept as an alias filled by the SDK, so `page.content` no longer reads `undefined`. `ExtractResult` keeps the flat wire shape (`type` + extracted fields) and adds `extractor` (alias of `type`) and `data` (fields only). `ResearchResult` is `{ query, topic, sources: number, results: [{ title, url, text }] }`; the imaginary `summary` field and the `sources` array are gone. `@clawfetch/mcp` < 0.4.3 read the old names and delivered empty pages, empty JSON and a thrown `result.sources is not iterable` to paying buyers.
+- `test/sdk-wire-contract.test.mjs` gained response-direction checks (real calls against a `FREE_MODE` server via `CLAWFETCH_FREE_BASE`) so a wire/typing mismatch fails a test instead of a customer.
+
 ## [0.3.1] - 2026-10-21
 
 ### Fixed
